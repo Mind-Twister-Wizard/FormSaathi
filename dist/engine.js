@@ -115,13 +115,36 @@
     const id=globalThis.crypto?.randomUUID?.()||"import-"+Date.now()+"-"+Math.random().toString(36).slice(2);
     return {id,title,titleHi:title,category:"Uploaded form",icon:"file-text",description:"Imported application",descHi:"आयातित आवेदन",fields:found,pages:clean};
   }
+  const choiceKey = text => text.normalize("NFKC").trim().replace(/\s+/g," ").toLowerCase();
+
+  function explicitChoices(pages) {
+    const rules = new Map();
+    for (const page of pages || []) {
+      // Only bind an instruction when it explicitly names the field and both alternatives.
+      const pattern = /(?:^|[.!?]\s+|\n)\s*(?:choose|select) either ([^.!?;:]{1,160}?) as (?:your|the) ([^.!?;:]{1,100})[.!?]/gi;
+      for (const match of page.text.matchAll(pattern)) {
+        const options = match[1].split(/\s+or\s+/i).map(text => text.trim().replace(/\s+/g," "));
+        if (options.length !== 2 || options.some(text => !text || /[,;]/.test(text))) continue;
+        const key = choiceKey(match[2]);
+        const previous = rules.get(key);
+        if (!rules.has(key)) rules.set(key,{options,page:page.number});
+        else if (previous && !options.every(option => previous.options.some(old => choiceKey(old) === choiceKey(option)))) rules.set(key,null);
+      }
+    }
+    return rules;
+  }
   function review(doc,values={},lang="en") {
     const hi=lang==="hi", out=[];
+    const choices = explicitChoices(doc.pages);
     function issue(f,detail) {out.push({label:hi?f.hi||f.label:f.label,detail,fieldId:f.id,severity:"issue"});}
     const val = f=>String(values[f.id]??f.value??"").trim();
     for(const f of doc.fields) {
       const v=val(f);
-      if(!v&&f.required)issue(f,hi?"यह आवश्यक फ़ील्ड खाली है।":"This required field is empty.");
+      const rule = choices.get(choiceKey(f.label));
+      if (v && rule && !rule.options.some(option => choiceKey(option) === choiceKey(v))) {
+        const [first,second] = rule.options;
+        issue(f,hi ? `पृष्ठ ${rule.page} के अनुसार “${first}” या “${second}” चुनें।` : `Choose “${first}” or “${second}” (page ${rule.page}).`);
+      } else if(!v&&f.required)issue(f,hi?"यह आवश्यक फ़ील्ड खाली है।":"This required field is empty.");
       else if(v&&f.type==="email"&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v))issue(f,hi?"ईमेल पता जाँचें।":"Check the email address format.");
       else if(v&&f.type==="number"&&!Number.isFinite(Number(v)))issue(f,hi?"मान संख्या में लिखें।":"Enter a numeric value.");
       else if(v&&doc.id==="scholarship"&&f.id==="age"&&(!Number.isInteger(Number(v))||Number(v)<0))issue(f,hi?"आयु पूरे वर्षों में लिखें।":"Enter age in completed, non-negative years.");
